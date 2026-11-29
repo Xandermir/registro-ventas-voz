@@ -1,0 +1,229 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Registro de ventas por voz</title>
+<style>
+body{font-family:Arial,sans-serif;background:#f2f5f9;margin:0;padding:20px;color:#202b3c}
+main{max-width:460px;margin:25px auto;background:white;padding:24px;border-radius:18px;box-shadow:0 4px 18px #0001}
+h1{text-align:center;font-size:25px}
+button{width:100%;padding:17px;border:0;border-radius:12px;background:#175dcc;color:white;font-size:17px;font-weight:bold;margin:10px 0;cursor:pointer}
+button:disabled{opacity:.5}
+input{box-sizing:border-box;width:100%;padding:13px;margin:7px 0;border:1px solid #ccd3df;border-radius:9px;font-size:17px}
+label{font-weight:bold}
+#estado{text-align:center;padding:12px;color:#334}
+#confirmacion{display:none;margin-top:20px;padding:15px;background:#f1f5fb;border-radius:12px}
+.venta{padding:12px 0;border-bottom:1px solid #ddd}
+small{color:#667}
+</style>
+</head>
+<body>
+<main>
+<h1>REGISTRO DE VENTAS</h1>
+<p style="text-align:center">Tu asistente de ventas por voz</p>
+
+<button id="hablar">🎙️ HABLAR Y REGISTRAR</button>
+<div id="estado">Presiona el botón y di tu venta.</div>
+
+<div id="confirmacion">
+<h3>Confirma tu venta</h3>
+<label>Producto</label>
+<input id="producto" placeholder="Producto">
+<label>Valor en pesos</label>
+<input id="valor" type="number" min="1" placeholder="Valor">
+<button id="guardar">GUARDAR VENTA</button>
+</div>
+
+<hr>
+<h3>Últimas ventas</h3>
+<button id="actualizar" style="background:#526579">ACTUALIZAR VENTAS</button>
+<div id="ventas"></div>
+</main>
+
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbxrIA1QIKE_LA1Egh-uEq3IpxmoOruVjDGIZ8XAkBjXzYtVP6cZw_kZxkidGlZSjJu9sQ/exec';
+
+let clave = sessionStorage.getItem('clave_ventas') || '';
+
+function pedirClave(){
+  if(!clave){
+    clave = prompt('Ingresa tu clave de acceso');
+    if(clave){
+      clave = clave.trim();
+      sessionStorage.setItem('clave_ventas', clave);
+    }
+  }
+  return !!clave;
+}
+
+function consultar(params){
+  return new Promise((resolve,reject)=>{
+    if(!pedirClave()) return reject(new Error('Falta la clave de acceso'));
+
+    const callback = 'respuesta' + Date.now() + Math.floor(Math.random()*10000);
+    const script = document.createElement('script');
+    const timeout = setTimeout(()=>{
+      script.remove();
+      delete window[callback];
+      reject(new Error('No se pudo conectar. Revisa tu conexión.'));
+    },15000);
+
+    window[callback] = data=>{
+      clearTimeout(timeout);
+      script.remove();
+      delete window[callback];
+      if(data && data.error === 'Acceso no autorizado'){
+        clave = '';
+        sessionStorage.removeItem('clave_ventas');
+      }
+      resolve(data);
+    };
+
+    const query = new URLSearchParams({
+      ...params,
+      clave,
+      callback
+    });
+
+    script.src = API + '?' + query.toString();
+    script.onerror = ()=>{
+      clearTimeout(timeout);
+      script.remove();
+      delete window[callback];
+      reject(new Error('Error de conexión'));
+    };
+
+    document.body.appendChild(script);
+  });
+}
+
+function interpretar(texto){
+  texto = texto.toLowerCase().trim();
+
+  const coincidencia = texto.match(
+    /(?:guarda(?:r)?\s+)?venta\s+de\s+(.+?)\s+por\s+(\d[\d.,]*)/i
+  ) || texto.match(
+    /vend[ií]\s+(.+?)\s+por\s+(\d[\d.,]*)/i
+  );
+
+  if(!coincidencia) throw new Error('No entendí. Di: guarda venta de buzo por 60000');
+
+  const producto = coincidencia[1].trim();
+  const valor = Number(coincidencia[2].replace(/[.,]/g,''));
+
+  if(!producto || !Number.isFinite(valor) || valor<=0)
+    throw new Error('No pude identificar el producto o el valor.');
+
+  return {producto,valor};
+}
+
+document.getElementById('hablar').onclick = ()=>{
+  const Reconocimiento = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if(!Reconocimiento){
+    document.getElementById('estado').textContent =
+      'Este navegador no admite reconocimiento de voz.';
+    return;
+  }
+
+  const boton = document.getElementById('hablar');
+  const estado = document.getElementById('estado');
+  const reconocimiento = new Reconocimiento();
+
+  reconocimiento.lang = 'es-CO';
+  reconocimiento.continuous = false;
+  reconocimiento.interimResults = false;
+
+  boton.disabled = true;
+  estado.textContent = '🎙️ Te estoy escuchando...';
+
+  reconocimiento.onresult = event=>{
+    try{
+      const frase = event.results[0][0].transcript;
+      const venta = interpretar(frase);
+      document.getElementById('producto').value = venta.producto;
+      document.getElementById('valor').value = venta.valor;
+      document.getElementById('confirmacion').style.display = 'block';
+      estado.textContent = 'Escuché: ' + frase;
+    }catch(error){
+      estado.textContent = error.message;
+    }
+  };
+
+  reconocimiento.onerror = event=>{
+    estado.textContent = 'Error de micrófono: ' + event.error;
+  };
+
+  reconocimiento.onend = ()=>{boton.disabled=false;};
+  reconocimiento.start();
+};
+
+document.getElementById('guardar').onclick = async ()=>{
+  const producto = document.getElementById('producto').value.trim();
+  const valor = document.getElementById('valor').value;
+  const estado = document.getElementById('estado');
+
+  if(!producto || Number(valor)<=0){
+    estado.textContent = 'Revisa el producto y el valor.';
+    return;
+  }
+
+  estado.textContent = 'Guardando venta...';
+
+  try{
+    const r = await consultar({
+      accion:'guardar',
+      producto,
+      valor
+    });
+
+    if(!r.ok) throw new Error(r.error);
+
+    estado.textContent = 'Venta guardada correctamente.';
+    document.getElementById('confirmacion').style.display='none';
+    document.getElementById('producto').value='';
+    document.getElementById('valor').value='';
+    cargarVentas();
+
+  }catch(error){
+    estado.textContent = 'No se guardó: ' + error.message;
+  }
+};
+
+async function cargarVentas(){
+  const contenedor = document.getElementById('ventas');
+  contenedor.textContent = 'Consultando...';
+
+  try{
+    const r = await consultar({accion:'listar'});
+    if(!r.ok) throw new Error(r.error);
+
+    contenedor.innerHTML = '';
+
+    if(!r.ventas.length){
+      contenedor.textContent = 'Todavía no hay ventas registradas.';
+      return;
+    }
+
+    r.ventas.forEach(v=>{
+      const div = document.createElement('div');
+      div.className='venta';
+      const detalle = document.createElement('div');
+      detalle.textContent = v[2] + ' — $' + Number(v[3]).toLocaleString('es-CO');
+      const fecha = document.createElement('small');
+      fecha.textContent = v[0] + ' ' + v[1];
+      div.append(detalle,fecha);
+      contenedor.appendChild(div);
+    });
+
+  }catch(error){
+    contenedor.textContent = error.message;
+  }
+}
+
+document.getElementById('actualizar').onclick = cargarVentas;
+</script>
+</body>
+</html>
